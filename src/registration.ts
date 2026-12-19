@@ -4,7 +4,7 @@ import { HttpError, pad4, noControl } from "./util.js";
 import type { AuthUser } from "./auth.js";
 import { ALLOWED_EMAIL_DOMAIN } from "./config.js";
 
-const { events, registrations, teams, teamMembers, teamInvites, auditLogs } = schema;
+const { events, registrations, teams, teamMembers, teamInvites, users, auditLogs } = schema;
 type Ev = typeof events.$inferSelect;
 
 export function openState(e: Ev, now = new Date()): { open: boolean; reason?: string } {
@@ -92,13 +92,18 @@ export async function cancelRegistration(user: AuthUser, regId: string) {
     const [ev] = await tx.select().from(events).where(eq(events.id, reg.eventId));
     if (!ev.allowCancel) throw new HttpError(409, "Cancellation is not allowed for this event");
     if (ev.closesAt && new Date() > ev.closesAt) throw new HttpError(409, "Cancellation window has closed");
+    let teamInfo: { name: string; members: { name: string; email: string }[]; pendingEmails: string[] } | null = null;
     if (reg.teamId) {
+      const [t] = await tx.select().from(teams).where(eq(teams.id, reg.teamId));
+      const mem = await tx.select({ name: users.name, email: users.email, userId: users.id }).from(teamMembers).innerJoin(users, eq(users.id, teamMembers.userId)).where(eq(teamMembers.teamId, reg.teamId));
+      const pend = await tx.select({ email: teamInvites.email }).from(teamInvites).where(and(eq(teamInvites.teamId, reg.teamId), eq(teamInvites.status, "PENDING")));
+      teamInfo = { name: t.name, members: mem.filter((m) => m.userId !== user.id), pendingEmails: pend.map((p) => p.email) };
       await tx.update(registrations).set({ teamId: null }).where(eq(registrations.id, reg.id));
       await tx.delete(teamMembers).where(eq(teamMembers.teamId, reg.teamId));
       await tx.delete(teams).where(eq(teams.id, reg.teamId));
     }
     await tx.update(registrations).set({ status: "CANCELLED", updatedAt: new Date() }).where(eq(registrations.id, reg.id));
     await tx.insert(auditLogs).values({ actorId: user.id, action: "CANCEL", entity: "registration", entityId: reg.id, detail: { regCode: reg.regCode } });
-    return { ok: true };
+    return { ok: true, regCode: reg.regCode, eventTitle: ev.title, team: teamInfo };
   });
 }

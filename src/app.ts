@@ -4,7 +4,7 @@ import helmet from "helmet";
 import cookieParser from "cookie-parser";
 import { rateLimit } from "express-rate-limit";
 import { limiter, emailKey, userKey } from "./ratelimit.js";
-import { hashPassword, verifyPassword, passwordProblem, DUMMY_HASH } from "./password.js";
+import { hashPassword, verifyPassword, passwordProblem, dummyHash } from "./password.js";
 import { z } from "zod";
 import { and, desc, eq, ilike, isNull, or, sql, inArray } from "drizzle-orm";
 import path from "node:path";
@@ -14,7 +14,7 @@ import { DEPARTMENTS, ALLOWED_EMAIL_DOMAIN } from "./config.js";
 import { HttpError, wrap, isUnique, publicBase, uuid, noControl } from "./util.js";
 import { isProd, isTest } from "./config.js";
 import { issueToken, consumeToken, peekToken, sentRecently } from "./tokens.js";
-import { sendMail, mailSafely, verifyMail, resetMail, registrationMail, statusMail, inviteMail, inviteReplyMail } from "./mail.js";
+import { sendMail, mailSafely, verifyMail, resetMail, registrationMail, statusMail, inviteMail, inviteReplyMail, cancelMail, teamCancelledMail } from "./mail.js";
 import { loadUser, requireUser, requireRole, setSession, clearSession, revokeAllSessions, csrfGuard } from "./auth.js";
 import { passRouter } from "./pass.js";
 import { inviteToTeam, revokeInvite, resendInvite, respondToInvite, myInvites } from "./invites.js";
@@ -101,7 +101,7 @@ app.post("/api/auth/signup", authLimiter, mailPerAddress, wrap(async (req, res) 
 app.post("/api/auth/login", authLimiter, loginAccountLimiter, wrap(async (req, res) => {
   const { email, password } = parse(z.object({ email: z.string().trim().toLowerCase().max(120), password: z.string().max(128) }), req.body);
   const [u] = await db.select().from(users).where(eq(users.email, email));
-  const check = await verifyPassword(password, u ? u.passwordHash : DUMMY_HASH); // same work whether or not the account exists
+  const check = await verifyPassword(password, u ? u.passwordHash : await dummyHash()); // same work whether or not the account exists
   if (!u || !check.ok) throw new HttpError(401, "Wrong email or password");
   if (check.rehash) await db.update(users).set({ passwordHash: await hashPassword(password) }).where(eq(users.id, u.id)); // upgrade old bcrypt hashes
   if (u.role !== "STUDENT") await db.insert(auditLogs).values({ actorId: u.id, action: "STAFF_LOGIN", entity: "user", entityId: u.id, detail: { ip: req.ip } });
@@ -211,7 +211,18 @@ for (const [verb, accept] of [["accept", true], ["decline", false]] as const) {
     res.json({ ok: true, status: r.status });
   }));
 }
-app.post("/api/registrations/:id/cancel", requireUser, wrap(async (req, res) => res.json(await cancelRegistration(req.user!, uuid(req.params.id)))));
+app.post("/api/registrations/:id/cancel", requireUser, wrap(async (req, res) => {
+  const r = await cancelRegistration(req.user!, uuid(req.params.id));
+  await mailSafely(async () => {
+    const base = publicBase(req);
+    await sendMail(cancelMail(req.user!, r.regCode, r.eventTitle, "you", base));
+    if (r.team) {
+      for (const m of r.team.members) await sendMail(teamCancelledMail(m.email, m.name, req.user!.name, r.team.name, r.eventTitle, base));
+      for (const e of r.team.pendingEmails) await sendMail(teamCancelledMail(e, null, req.user!.name, r.team.name, r.eventTitle, base));
+    }
+  });
+  res.json({ ok: true });
+}));
 
 // ---------- admin ----------
 const staff = requireRole("EVENT_COORDINATOR", "REGISTRATION_MANAGER");

@@ -38,6 +38,7 @@ export const registrationMail = (u: { name: string; email: string }, r: { regCod
 };
 export const statusMail = (u: { name: string; email: string }, regCode: string, eventTitle: string, status: string, base: string): Mail => {
   const good = status === "CONFIRMED";
+  if (status === "CANCELLED") return cancelMail(u, regCode, eventTitle, "an organizer", base);
   const msg = good ? "Good news: your registration is now confirmed. You can open your event pass from My registrations." : "Sorry, your registration was not accepted this time.";
   return { to: u.email, subject: good ? `Confirmed: ${eventTitle} (${regCode})` : `Update on your registration: ${eventTitle} (${regCode})`,
     text: `Hi ${u.name},\n\n${msg}\n\nEvent: ${eventTitle}\nRegistration ID: ${regCode}\n\n${base}/register.html#mine`,
@@ -50,3 +51,15 @@ export const inviteMail = (to: string, leaderName: string, team: string, eventTi
 export const inviteReplyMail = (to: string, leaderName: string, who: string, accepted: boolean, team: string, eventTitle: string, base: string): Mail => ({ to, subject: `${who} ${accepted ? "joined" : "declined"} team ${team}`,
   text: `Hi ${leaderName},\n\n${who} ${accepted ? "accepted your invite and joined" : "declined your invite to"} team "${team}" for ${eventTitle}.\n\n${base}/register.html#mine`,
   html: wrap(accepted ? "Teammate joined" : "Invite declined", `<p>Hi ${esc(leaderName)}, <b>${esc(who)}</b> ${accepted ? "accepted your invite and joined" : "declined your invite to"} team <b>${esc(team)}</b> for ${esc(eventTitle)}.</p>${btn(base + "/register.html#mine", "My registrations")}`) });
+
+// Sent to the person who cancelled (by = "you") or whose registration an organizer cancelled.
+export const cancelMail = (u: { name: string; email: string }, regCode: string, eventTitle: string, by: "you" | "an organizer", base: string): Mail => {
+  const msg = by === "you" ? "You cancelled your registration. Your seat has been released." : "An organizer cancelled your registration. Contact the organizers if you think this is a mistake.";
+  return { to: u.email, subject: `Registration cancelled: ${eventTitle} (${regCode})`,
+    text: `Hi ${u.name},\n\n${msg}\n\nEvent: ${eventTitle}\nRegistration ID: ${regCode}\n\nChanged your mind? You can register again while registration is open:\n${base}/register.html#events`,
+    html: wrap("Registration cancelled", `<p>Hi ${esc(u.name)}, ${esc(msg)}</p><p><b>${esc(eventTitle)}</b><br>${esc(regCode)}</p><p style="color:#a3a8c8;font-size:13px">Changed your mind? You can register again while registration is open.</p>${btn(base + "/register.html#events", "Browse events")}`) };
+};
+// Sent to teammates (and still-pending invitees) when the leader cancels the team's registration.
+export const teamCancelledMail = (to: string, name: string | null, leaderName: string, team: string, eventTitle: string, base: string): Mail => ({ to, subject: `Team ${team} was cancelled: ${eventTitle}`,
+  text: `Hi${name ? " " + name : ""},\n\n${leaderName} cancelled team "${team}" for ${eventTitle}, so the team no longer exists${name ? ". You are free to join or create another team for this event" : " and your invite is no longer valid"}.\n\n${base}/register.html#events`,
+  html: wrap("Team cancelled", `<p>Hi${name ? " " + esc(name) : ""}, ${esc(leaderName)} cancelled team <b>${esc(team)}</b> for <b>${esc(eventTitle)}</b>${name ? ". You are free to join or create another team for this event." : ", so your invite is no longer valid."}</p>${btn(base + "/register.html#events", "Browse events")}`) });

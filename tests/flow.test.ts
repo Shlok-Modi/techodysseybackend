@@ -143,7 +143,12 @@ console.log("Teams + invites");
   const invLead = (await invites(m2))[0];
   r = await m2.call("POST", `/api/invites/${invLead.id}/accept`); assert.equal(r.status, 200); ok("after cancelling own registration, invitee can join the team that invited them");
 
+  const before = outbox.length;
   r = await lead.call("POST", `/api/registrations/${leadReg.id}/cancel`); assert.equal(r.status, 200); ok("leader cancels");
+  const sent = outbox.slice(before);
+  assert.ok(sent.some((m) => m.to === E(60) && /Registration cancelled/.test(m.subject))); ok("canceller gets a confirmation email");
+  assert.ok(sent.some((m) => m.to === E(61) && /was cancelled/.test(m.subject)) && sent.some((m) => m.to === E(62) && /was cancelled/.test(m.subject))); ok("teammates and pending invitees are told the team was cancelled");
+  assert.equal(sent.filter((m) => m.to === E(63)).length, 0); ok("unrelated people get nothing");
   assert.equal((await lead.call("POST", `/api/registrations/${leadReg.id}/cancel`)).status, 409); ok("double cancel refused");
   r = await m1.call("POST", `/api/invites/${inv1.id}/decline`); assert.equal(r.status, 404); // invite rows are deleted with the team
   r = await reg(m1, "test-team", { teamName: "Delta", memberEmails: [E(62)], answers: a }); assert.equal(r.status, 201); ok("cancelling frees teammates to re-form teams");
