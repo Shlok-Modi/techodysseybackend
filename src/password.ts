@@ -21,7 +21,8 @@ export async function verifyPassword(pw: string, stored: string): Promise<{ ok: 
   return { ok: crypto.timingSafeEqual(want, got), rehash: Number(n) < LOG_N };
 }
 // A real hash to compare against when the email is unknown, so "no such user" takes as long as "wrong password".
-export const DUMMY_HASH = await hashPassword(crypto.randomBytes(16).toString("hex"));
+let dummy: Promise<string> | undefined;
+export const dummyHash = () => (dummy ??= hashPassword(crypto.randomBytes(16).toString("hex")));
 
 const COMMON = new Set(`password password1 password12 password123 password1234 passw0rd p@ssw0rd p@ssword 12345678 123456789 1234567890 0123456789 11111111 00000000 87654321 qwertyuiop qwerty123 qwerty1234 1q2w3e4r 1q2w3e4r5t 1qaz2wsx abc12345 abcd1234 abcdefgh iloveyou welcome welcome1 welcome123 admin123 administrator letmein123 monkey123 dragon123 football123 cricket123 india123 india@123 nitdelhi nitdelhi123 nitdelhi@123 student123 college123 techodyssey techodyssey27 techodyssey2027 changeme123 test1234 testtest123 google123 default123 master123 login123 pass1234 asdfghjkl zxcvbnm123 iloveyou123 sunshine1 princess1 superman1 batman123 ironman123 harrypotter`.split(/\s+/));
 // Returns a human-readable problem, or null if the password is acceptable.
