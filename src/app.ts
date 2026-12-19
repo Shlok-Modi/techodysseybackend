@@ -74,6 +74,7 @@ const signupSchema = z.object({
   phone: z.string().trim().regex(/^[0-9+\- ]{10,15}$/, "enter a valid phone number"),
 });
 app.get("/api/meta", wrap(async (_req, res) => {
+  publicCache(res);
   res.json({ departments: Object.keys(DEPARTMENTS), emailDomain: ALLOWED_EMAIL_DOMAIN, factions: await db.select().from(factions) });
 }));
 app.post("/api/auth/signup", authLimiter, mailPerAddress, wrap(async (req, res) => {
@@ -142,19 +143,26 @@ app.post("/api/auth/reset", authLimiter, wrap(async (req, res) => {
 app.get("/api/me", (req, res) => res.json({ user: req.user ? safeUser(req.user) : null }));
 
 // ---------- events (public) ----------
-async function eventView(e: typeof events.$inferSelect) {
-  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(registrations).where(and(eq(registrations.eventId, e.id), inArray(registrations.status, ["PENDING", "CONFIRMED"])));
+const takenSeats = (eventIds?: number[]) => db.select({ eventId: registrations.eventId, n: sql<number>`count(*)::int` }).from(registrations)
+  .where(and(inArray(registrations.status, ["PENDING", "CONFIRMED"]), eventIds ? inArray(registrations.eventId, eventIds) : undefined)).groupBy(registrations.eventId);
+function eventView(e: typeof events.$inferSelect, n: number) {
   const st = openState(e);
   return { id: e.id, slug: e.slug, code: e.code, title: e.title, tagline: e.tagline, description: e.description, rules: e.rules, prizes: e.prizes, category: e.category, participation: e.participation, minTeam: e.minTeam, maxTeam: e.maxTeam, capacity: e.capacity, spotsLeft: e.capacity == null ? null : Math.max(0, e.capacity - n), requiresApproval: e.requiresApproval, allowCancel: e.allowCancel, opensAt: e.opensAt, closesAt: e.closesAt, startsAt: e.startsAt, venue: e.venue, questions: e.questions, registrationOpen: st.open, closedReason: st.reason ?? null };
 }
+// Public, user-independent data: let the CDN keep it for a few seconds so a rush of visitors does not hit the database each time.
+const publicCache = (res: express.Response) => res.setHeader("Cache-Control", "public, max-age=0, s-maxage=15, stale-while-revalidate=60");
 app.get("/api/events", wrap(async (_req, res) => {
-  const rows = await db.select().from(events).where(eq(events.archived, false)).orderBy(events.id);
-  res.json({ events: await Promise.all(rows.map(eventView)) });
+  const [rows, counts] = await Promise.all([db.select().from(events).where(eq(events.archived, false)).orderBy(events.id), takenSeats()]); // 2 queries, however many events
+  const taken = new Map(counts.map((c) => [c.eventId, c.n]));
+  publicCache(res);
+  res.json({ events: rows.map((e) => eventView(e, taken.get(e.id) ?? 0)) });
 }));
 app.get("/api/events/:slug", wrap(async (req, res) => {
   const [e] = await db.select().from(events).where(eq(events.slug, req.params.slug as string));
   if (!e || e.archived) throw new HttpError(404, "Event not found");
-  res.json({ event: await eventView(e) });
+  const [c] = await takenSeats([e.id]);
+  publicCache(res);
+  res.json({ event: eventView(e, c?.n ?? 0) });
 }));
 
 // ---------- registration ----------
@@ -174,18 +182,22 @@ app.post("/api/events/:slug/register", requireUser, perUserWrites, wrap(async (r
   }
 }));
 app.get("/api/my/registrations", requireUser, wrap(async (req, res) => {
-  const rows = await db.select({ r: registrations, e: events, t: teams }).from(registrations)
-    .innerJoin(events, eq(events.id, registrations.eventId)).leftJoin(teams, eq(teams.id, registrations.teamId))
-    .where(eq(registrations.userId, req.user!.id)).orderBy(desc(registrations.createdAt));
+  const [rows, mine] = await Promise.all([
+    db.select({ r: registrations, e: events, t: teams }).from(registrations)
+      .innerJoin(events, eq(events.id, registrations.eventId)).leftJoin(teams, eq(teams.id, registrations.teamId))
+      .where(eq(registrations.userId, req.user!.id)).orderBy(desc(registrations.createdAt)),
+    // also show events where I am a team member but not the leader
+    db.select({ r: registrations, e: events, t: teams }).from(teamMembers)
+      .innerJoin(teams, eq(teams.id, teamMembers.teamId)).innerJoin(registrations, eq(registrations.teamId, teams.id)).innerJoin(events, eq(events.id, registrations.eventId))
+      .where(and(eq(teamMembers.userId, req.user!.id), eq(teamMembers.isLeader, false))),
+  ]);
   const teamIds = rows.map((x) => x.t?.id).filter(Boolean) as string[];
-  const members = teamIds.length ? await db.select({ teamId: teamMembers.teamId, name: users.name, email: users.email, isLeader: teamMembers.isLeader }).from(teamMembers).innerJoin(users, eq(users.id, teamMembers.userId)).where(inArray(teamMembers.teamId, teamIds)) : [];
-  // also show events where I am a team member but not the leader
-  const mine = await db.select({ r: registrations, e: events, t: teams }).from(teamMembers)
-    .innerJoin(teams, eq(teams.id, teamMembers.teamId)).innerJoin(registrations, eq(registrations.teamId, teams.id)).innerJoin(events, eq(events.id, registrations.eventId))
-    .where(and(eq(teamMembers.userId, req.user!.id), eq(teamMembers.isLeader, false)));
   const mTeamIds = mine.map((x) => x.t.id);
-  const mMembers = mTeamIds.length ? await db.select({ teamId: teamMembers.teamId, name: users.name, email: users.email, isLeader: teamMembers.isLeader }).from(teamMembers).innerJoin(users, eq(users.id, teamMembers.userId)).where(inArray(teamMembers.teamId, mTeamIds)) : [];
-  const pend = teamIds.length ? await db.select({ id: teamInvites.id, teamId: teamInvites.teamId, email: teamInvites.email, lastSentAt: teamInvites.lastSentAt }).from(teamInvites).where(and(inArray(teamInvites.teamId, teamIds), eq(teamInvites.status, "PENDING"))) : [];
+  const memberRows = (ids: string[]) => ids.length ? db.select({ teamId: teamMembers.teamId, name: users.name, email: users.email, isLeader: teamMembers.isLeader }).from(teamMembers).innerJoin(users, eq(users.id, teamMembers.userId)).where(inArray(teamMembers.teamId, ids)) : Promise.resolve([]);
+  const [members, mMembers, pend] = await Promise.all([
+    memberRows(teamIds), memberRows(mTeamIds),
+    teamIds.length ? db.select({ id: teamInvites.id, teamId: teamInvites.teamId, email: teamInvites.email, lastSentAt: teamInvites.lastSentAt }).from(teamInvites).where(and(inArray(teamInvites.teamId, teamIds), eq(teamInvites.status, "PENDING"))) : Promise.resolve([]),
+  ]);
   const shape = (x: typeof rows[number], mem: typeof members, asLeader: boolean) => ({ id: x.r.id, regCode: x.r.regCode, status: x.r.status, createdAt: x.r.createdAt, asLeader, event: { slug: x.e.slug, title: x.e.title, startsAt: x.e.startsAt, venue: x.e.venue, allowCancel: x.e.allowCancel }, team: x.t ? { id: x.t.id, name: x.t.name, maxTeam: x.e.maxTeam, members: mem.filter((m) => m.teamId === x.t!.id), invites: asLeader ? pend.filter((p) => p.teamId === x.t!.id) : [] } : null });
   res.json({ registrations: [...rows.map((x) => shape(x, members, true)), ...mine.map((x) => shape(x as any, mMembers, false))] });
 }));
@@ -316,7 +328,11 @@ app.use("/api", passRouter);
 
 // ---------- static site + errors ----------
 const here = path.dirname(fileURLToPath(import.meta.url));
-app.use(express.static(path.join(here, "..", "public"), { dotfiles: "ignore", index: "index.html", maxAge: isProd ? "1h" : 0 }));
+app.use(express.static(path.join(here, "..", "public"), { dotfiles: "ignore", index: "index.html", maxAge: 0,
+  setHeaders: (res, file) => {
+    if (file.includes(`${path.sep}media${path.sep}`)) res.setHeader("Cache-Control", "public, max-age=31536000, immutable"); // file names carry a version
+    else if (/\.(js|css)$/.test(file)) res.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=86400");
+  } }));
 app.use("/api", (_req, _res, next) => next(new HttpError(404, "Not found")));
 app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   if (err?.type === "entity.too.large") return res.status(413).json({ error: "Request body is too large" });

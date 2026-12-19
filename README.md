@@ -11,7 +11,7 @@ Express + TypeScript API, PostgreSQL (Neon) via Drizzle, and plain-HTML front-en
 5. `npm run dev`, then open http://localhost:3000
    - Students: `/` (landing) → `/register.html`
    - Staff: `/admin.html` (sign in with the seeded admin, then fill in event details and tick "Registration open")
-6. `npm test` runs 123 end-to-end checks against the database set in `DATABASE_URL`. It wipes student users, registrations and events whose code starts with T, so point it at a throwaway database, never the live one.
+6. `npm test` runs 132 end-to-end checks against the database set in `DATABASE_URL`. It wipes student users, registrations and events whose code starts with T, so point it at a throwaway database, never the live one.
 
 ## Deploy
 Render/Railway/Fly: build command `npm install && npm run db:push`, start command `npm start`, set the same env vars plus `NODE_ENV=production`.
@@ -44,6 +44,12 @@ Registration runs in one transaction with a row lock on the event, so the last s
 - After updating run `npm install` and `npm run db:push` (adds `sessions` and `rate_limits`). Everyone is signed out once, because sessions moved from JWT to the database.
 - Not covered: two-factor login for staff, CAPTCHA on sign-up, and automatic breach-password checks. Consider them before a public launch.
 
+## Performance notes
+- The landing page videos live in `public/media/` (version in the file name, e.g. `story.v1.mp4`; if you replace a video, rename it `story.v2.mp4` and update `index.html`). They are cached for a year.
+- `GET /api/events` and `/api/meta` are cached at the edge for 15 seconds, so seat counts can lag by up to 15 seconds. Registration itself always checks live seats.
+- Keep the Vercel function region and the Neon database region close together (Vercel: Project Settings, Functions, Function Region). Each page load makes several database calls, and every one pays the round-trip time.
+- Neon's free tier suspends an idle database; the first request after a quiet spell takes a couple of seconds longer.
+
 ## Email (verification, confirmations, password reset)
 - Students must click the link emailed at sign-up before they can register (teammates must be verified too).
 - Emails sent: verify link (24h), password reset link (1h, signs out old sessions), registration confirmation, and "you're confirmed / not accepted" when an admin changes a status.
@@ -57,8 +63,11 @@ Registration runs in one transaction with a row lock on the event, so the last s
 - Leaderboard/scoring, announcements, schedule, sponsors, certificates, role-specific admin screens (roles are enforced by the API).
 - Receipt is browser print; PDF generation later.
 
-## Deploy on Vercel (alternative to Render)
-Vercel runs the Express app as one serverless function and serves `public/` from its CDN. No build command is needed.
-1. Push to GitHub, import the repo at vercel.com/new (framework is detected as Express).
-2. Add env vars: `DATABASE_URL` (use Neon's **pooled** string, host contains `-pooler`), `JWT_SECRET`, `ALLOWED_EMAIL_DOMAIN`.
-3. Run `npm run db:push` and `npm run db:seed` from your laptop (not on Vercel).
+## Deploy on Vercel
+1. Push the project to a GitHub repo (`.env` is git-ignored; never commit it).
+2. Create a Neon database and copy its **pooled** connection string (host contains `-pooler`).
+3. On your laptop, with a `.env` holding that `DATABASE_URL`, run `npm run db:push` then `npm run db:seed` (once, and `db:push` again after code updates that change tables).
+4. At vercel.com/new import the repo. Framework: Express (auto-detected). Leave build and output settings empty. Before pressing Deploy, add these Environment Variables (Production):
+   `DATABASE_URL`, `JWT_SECRET` (32+ random chars), `ALLOWED_EMAIL_DOMAIN`, `PUBLIC_URL` (`https://<your-project>.vercel.app` or your custom domain), `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`.
+5. Deploy. If you change `PUBLIC_URL` later (e.g. a custom domain), redeploy.
+6. Smoke test: open the site, sign up, check the verification email arrives, log in at `/admin.html` with the seeded admin.

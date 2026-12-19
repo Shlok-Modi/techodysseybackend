@@ -18,10 +18,12 @@ const cookieOpts = { httpOnly: true, sameSite: "strict" as const, secure: isProd
 export async function setSession(res: Response, userId: string) {
   const raw = crypto.randomBytes(32).toString("base64url");
   await db.insert(sessions).values({ userId, tokenHash: hash(raw), expiresAt: new Date(Date.now() + TTL_MS) });
-  // housekeeping: drop expired sessions and cap how many one account can hold
-  await db.delete(sessions).where(lt(sessions.expiresAt, new Date()));
-  const mine = await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.userId, userId)).orderBy(asc(sessions.id));
-  for (const old of mine.slice(0, Math.max(0, mine.length - MAX_SESSIONS))) await db.delete(sessions).where(eq(sessions.id, old.id));
+  // housekeeping (drop expired sessions, cap sessions per account) on about one login in eight, so most logins skip these queries
+  if (Math.random() < 0.125) {
+    await db.delete(sessions).where(lt(sessions.expiresAt, new Date()));
+    const mine = await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.userId, userId)).orderBy(asc(sessions.id));
+    for (const old of mine.slice(0, Math.max(0, mine.length - MAX_SESSIONS))) await db.delete(sessions).where(eq(sessions.id, old.id));
+  }
   res.cookie(COOKIE, raw, { ...cookieOpts, maxAge: TTL_MS });
 }
 export async function clearSession(req: Request, res: Response) {
@@ -32,7 +34,9 @@ export async function clearSession(req: Request, res: Response) {
 export const revokeAllSessions = (userId: string) => db.delete(sessions).where(eq(sessions.userId, userId));
 
 // Looks the session up on every API request, so logout, password reset and role changes take effect immediately.
+const PUBLIC_GET = /^\/(events(\/[\w-]+)?|meta)$/; // these never use the signed-in user, so skip the session lookup
 export async function loadUser(req: Request, _res: Response, next: NextFunction) {
+  if (req.method === "GET" && PUBLIC_GET.test(req.path)) return next();
   try {
     const raw = req.cookies?.[COOKIE];
     if (typeof raw === "string" && raw.length >= 32 && raw.length <= 64) {

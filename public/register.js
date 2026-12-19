@@ -137,8 +137,7 @@ function successView(r, teamName) {
 
 async function mineView() {
   if (!ME) return authView("login", "#mine");
-  const { registrations } = await api("GET", "/api/my/registrations");
-  const { invites } = await api("GET", "/api/my/invites");
+  const [{ registrations }, { invites }] = await Promise.all([api("GET", "/api/my/registrations"), api("GET", "/api/my/invites")]);
   const inviteCards = invites.map((i) => h("div", { class: "card", style: "border-color:var(--accent,#e0344a)" }, h("h3", {}, "Team invite: " + i.event.title),
     h("p", {}, h("b", {}, i.leader), " invited you to join team ", h("b", {}, i.team), "."),
     h("p", { class: "lead" }, fmt(i.event.startsAt), " · ", i.event.venue || "Venue to be announced"),
@@ -216,7 +215,7 @@ function resetView(token) {
 
 async function route() {
   try {
-    if (!META) { META = await api("GET", "/api/meta"); ME = (await api("GET", "/api/me")).user; renderWho(); }
+    if (!META) { const [m, me] = await Promise.all([api("GET", "/api/meta"), api("GET", "/api/me")]); META = m; ME = me.user; renderWho(); }
     const [path, qs] = location.hash.slice(1).split("?"); const next = new URLSearchParams(qs || "").get("next");
     const tk = new URLSearchParams(qs || "").get("token");
     if (path === "verify") return verifyView(tk || "");

@@ -289,7 +289,7 @@ console.log("Security hardening");
   const h = await fetch(base + "/register.html"); const csp = h.headers.get("content-security-policy")!;
   assert.ok(/script-src 'self'(;|$)/.test(csp) && !/script-src[^;]*unsafe-inline/.test(csp) && /frame-ancestors 'none'/.test(csp) && /object-src 'none'/.test(csp)); ok("CSP: no inline scripts, no framing, no plugins");
   assert.ok(h.headers.get("permissions-policy")?.includes("camera=(self)") && h.headers.get("strict-transport-security") && h.headers.get("x-content-type-options") === "nosniff" && !h.headers.get("x-powered-by")); ok("security headers present");
-  assert.equal((await fetch(base + "/api/events")).headers.get("cache-control"), "no-store"); ok("API responses are not cacheable");
+  assert.equal((await fetch(base + "/api/me")).headers.get("cache-control"), "no-store"); ok("API responses are not cacheable");
   const html = await (await fetch(base + "/admin.html")).text(); assert.ok(!/<script>/.test(html) && !/ on\w+="/.test(html)); ok("pages contain no inline script or handlers");
   for (const f of ["/.env", "/src/app.ts", "/package.json", "/tests/flow.test.ts"]) assert.equal((await fetch(base + f)).status, 404); ok("source, config and secrets are not served");
 
@@ -307,6 +307,19 @@ console.log("Security hardening");
   r = await new Client().call("POST", "/api/auth/signup", student(311, { role: "SUPER_ADMIN" })); const roleRow = (await db.execute(sql`select role from users where email='s311@nitdelhi.ac.in'`) as any).rows[0]; assert.equal(roleRow.role, "STUDENT"); ok("role cannot be set through sign-up");
   r = await s2.call("POST", "/api/events/test-team/register", { declaration: true, teamName: "http://evil.test/x", memberEmails: ["s312@nitdelhi.ac.in"], answers: { track: "AI" } }); assert.equal(r.status, 400, JSON.stringify(r.json)); ok("links in team names refused (blocks phishing via invite emails)");
   r = await new Client().call("POST", "/api/auth/signup", "{bad json" as any, { "x-requested-with": "fetch" }); assert.ok(r.status === 400, String(r.status)); ok("malformed JSON gives 400");
+}
+
+console.log("Performance");
+{
+  const idx = await fetch(base + "/"); const html = await idx.text();
+  assert.ok(html.length < 60_000 && !/base64,/.test(html) && html.includes("/media/story.v1.mp4")); ok("landing page HTML is small; videos are separate files");
+  const vid = await fetch(base + "/media/story.v1.mp4", { headers: { range: "bytes=0-99" } });
+  assert.equal(vid.status, 206); assert.equal(vid.headers.get("content-type"), "video/mp4"); assert.match(vid.headers.get("cache-control") || "", /immutable/); ok("videos stream with range requests and are cached for a year");
+  assert.match((await fetch(base + "/register.js")).headers.get("cache-control") || "", /max-age=300/); ok("scripts and styles are cacheable");
+  const ev = await fetch(base + "/api/events"); const evj = await ev.json();
+  assert.match(ev.headers.get("cache-control") || "", /s-maxage=15/); assert.ok(evj.events.length > 0 && evj.events.every((e: any) => "spotsLeft" in e)); ok("public event list is edge-cacheable and still has seat counts");
+  assert.match((await fetch(base + "/api/meta")).headers.get("cache-control") || "", /s-maxage/); assert.equal((await fetch(base + "/api/me")).headers.get("cache-control"), "no-store"); ok("personal endpoints are never cached");
+  const t0 = Date.now(); await Promise.all(Array.from({ length: 20 }, () => fetch(base + "/api/events"))); assert.ok(Date.now() - t0 < 3000); ok("20 parallel event-list requests finish in " + (Date.now() - t0) + "ms");
 }
 
 console.log(`\nAll ${pass} checks passed`);
