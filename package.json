@@ -12,6 +12,13 @@
     "mail:test": "tsx src/mail-test.ts"
   },
   "dependencies": {
+    "@types/bcryptjs": "^2.4.6",
+    "@types/cookie-parser": "^1.4.10",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/nodemailer": "^8.0.2",
+    "@types/pg": "^8.23.1",
+    "@types/qrcode": "^1.5.6",
     "bcryptjs": "^3.0.3",
     "cookie-parser": "^1.4.7",
     "dotenv": "^18.0.10",
@@ -24,15 +31,8 @@
     "pg": "^8.23.1",
     "qrcode": "^1.5.4",
     "tsx": "^4.23.16",
-    "typescript": "^7.0.2",
-    "zod": "^4.6.7",
-    "@types/bcryptjs": "^2.4.6",
-    "@types/cookie-parser": "^1.4.10",
-    "@types/express": "^5.0.6",
-    "@types/node": "^26.6.12",
-    "@types/nodemailer": "^8.0.2",
-    "@types/pg": "^8.23.1",
-    "@types/qrcode": "^1.5.6"
+    "typescript": "5.9",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "jsdom": "^31.3.0"
